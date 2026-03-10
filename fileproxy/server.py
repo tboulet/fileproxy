@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
-from fileproxy.exceptions import FileProxyError
+from fileproxy.exceptions import FileProxyError, _ExceptionWrapper
 from fileproxy.paths import (
     get_base_dir,
     get_func_input_dir,
@@ -361,8 +361,17 @@ class FileProxyServer:
                     try:
                         response = func(*args, **kwargs)
                     except Exception as e:
-                        response = e
                         logger.error(f"[{func_name}] Function error: {e}")
+                        # Wrap exception with fallback info for safe pickling
+                        try:
+                            exc_bytes = pickle.dumps(e)
+                        except Exception:
+                            exc_bytes = None
+                        response = _ExceptionWrapper(
+                            exception_bytes=exc_bytes,
+                            type_name=type(e).__name__,
+                            message=str(e),
+                        )
 
                     # Atomic write: .tmp -> rename
                     resp_file = output_dir / req_file.name
@@ -405,7 +414,7 @@ def run_server(
         functions: Mapping of function name -> callable.
         base_dir: Override for the data directory.
         poll_interval: Seconds between polling cycles.
-        force: If True, start even if another server is detected.
+        force: If True, start even if another server is detected (shut down the existing one).
 
     Raises:
         FileProxyError: If another server is detected and force=False.

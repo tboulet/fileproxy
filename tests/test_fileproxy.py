@@ -40,13 +40,22 @@ def _run_server_in_thread(functions, base_dir, duration=5.0):
             output_dir = get_func_output_dir(server.base_dir, func_name)
 
             import pickle
+            from fileproxy.exceptions import _ExceptionWrapper
             try:
                 with open(req_file, "rb") as f:
                     args, kwargs = pickle.load(f)
                 try:
                     response = func(*args, **kwargs)
                 except Exception as e:
-                    response = e
+                    try:
+                        exc_bytes = pickle.dumps(e)
+                    except Exception:
+                        exc_bytes = None
+                    response = _ExceptionWrapper(
+                        exception_bytes=exc_bytes,
+                        type_name=type(e).__name__,
+                        message=str(e),
+                    )
 
                 resp_file = output_dir / req_file.name
                 tmp_file = resp_file.with_suffix(".tmp")
@@ -135,6 +144,22 @@ class TestExceptionPropagation:
             pass
         except FileProxyError:
             pytest.fail("Server-side exception should NOT be FileProxyError")
+
+    def test_unpicklable_exception_fallback(self, tmp_path):
+        """Exceptions whose __init__ doesn't survive pickle get a RuntimeError fallback."""
+        class BadException(Exception):
+            """Exception with non-standard __init__ that fails to unpickle."""
+            def __init__(self, msg, required_arg):
+                self.required_arg = required_arg
+                super().__init__(msg)
+
+        def fail_func():
+            raise BadException("something broke", required_arg="mandatory")
+
+        _run_server_in_thread({"fail_func": fail_func}, base_dir=str(tmp_path))
+        fail = proxy("fail_func", base_dir=str(tmp_path), no_server_timeout=5.0)
+        with pytest.raises(RuntimeError, match="Server-side BadException: something broke"):
+            fail()
 
 
 class TestTimeout:

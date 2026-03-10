@@ -22,3 +22,18 @@ class ServerNotRunningError(FileProxyError):
 
 class ServerStartupCleanupWarning(FileProxyError):
     """Warning-level: stale files detected during server startup."""
+
+
+class _ExceptionWrapper:
+    """Internal wrapper for transmitting exceptions through pickle.
+
+    Some exception classes (e.g., litellm.RateLimitError) have __init__
+    signatures that don't survive pickle round-tripping. This wrapper
+    stores both the raw pickled bytes (for best-effort reconstruction)
+    and fallback info (type name + message) for when unpickling fails.
+    """
+
+    def __init__(self, exception_bytes, type_name, message):
+        self.exception_bytes = exception_bytes  # bytes or None
+        self.type_name = type_name
+        self.message = message

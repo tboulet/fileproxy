@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fileproxy.exceptions import ServerNotRunningError
+from fileproxy.exceptions import ServerNotRunningError, _ExceptionWrapper
 from fileproxy.paths import get_base_dir, get_func_input_dir, get_func_output_dir
 
 logger = logging.getLogger("fileproxy.client")
@@ -127,7 +127,23 @@ class FileProxyFunction:
 
         resp_file.unlink(missing_ok=True)
 
-        # Re-raise server-side exceptions
+        # Re-raise server-side exceptions (wrapped for safe pickling)
+        if isinstance(response, _ExceptionWrapper):
+            exc = None
+            if response.exception_bytes is not None:
+                try:
+                    exc = pickle.loads(response.exception_bytes)
+                except (TypeError, AttributeError):
+                    # __init__ signature mismatch — fall through to fallback
+                    pass
+            if exc is not None:
+                raise exc
+            # Fallback: original exception can't be reconstructed
+            raise RuntimeError(
+                f"Server-side {response.type_name}: {response.message}"
+            )
+
+        # Backward compat: raw exception (shouldn't happen with new server)
         if isinstance(response, Exception):
             raise response
 
