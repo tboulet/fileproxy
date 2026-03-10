@@ -41,7 +41,7 @@ Run it on the login node:
 python server_script.py
 ```
 
-> **Tip**: On HPC clusters, run the server in a persistent terminal session (e.g., tmux) so it survives SSH disconnections. See [tmux_guide.md](tmux_guide.md) for a quick reference.
+> **Tip**: On HPC clusters, run the server in a persistent terminal session (e.g., TMUX) so it survives SSH disconnections. See [guide_TMUX.md](guide_TMUX.md) for a quick reference.
 
 ### 2. Use the proxy in your code (compute node)
 
@@ -182,7 +182,15 @@ Server logs are written to `{base_dir}/logs/server_YYYYMMDDHHMMSS.log` and also 
 
 ### Multiple servers
 
-Do **not** run multiple fileproxy servers with the same `base_dir`. Each server clears stale files on startup, which would wipe pending requests from the other server. If you need multiple independent servers, use different `base_dir` values:
+Do **not** run multiple fileproxy servers with the same `base_dir`. On startup, the server checks for an existing heartbeat and raises `FileProxyError` if another server appears to be running. To override:
+
+```python
+# force=True signals the old server to stop, waits for it to shut down,
+# then starts the new server
+fileproxy.run_server(functions, force=True)
+```
+
+If you need truly independent servers running simultaneously, use different `base_dir` values:
 
 ```bash
 FILEPROXY_DIR=/tmp/fileproxy-project-a python server_a.py
@@ -192,6 +200,20 @@ FILEPROXY_DIR=/tmp/fileproxy-project-b python server_b.py
 ### Restarting the server
 
 When you restart the server, it clears all pending request/response files. Any client calls that were in-flight will eventually time out with `ServerNotRunningError`. This is by design — it prevents stale requests from a previous session from being processed.
+
+### Checking server status
+
+From any node that shares the filesystem:
+
+```python
+import fileproxy
+
+info = fileproxy.status()
+print(info["alive"])       # True/False
+print(info["functions"])   # ["litellm_completion", "http_post", ...]
+print(info["pid"])         # Server process ID
+print(info["requests_processed"])  # Total requests handled
+```
 
 ## Safety Mechanisms
 
