@@ -58,7 +58,7 @@ class FileProxyFunction:
         Args:
             func_name: Name of the function (must match server registration).
             base_dir: Override for the data directory. Defaults to
-                      FILEPROXY_DIR env var or /tmp/fileproxy-{user}/.
+                      FILEPROXY_DIR env var or ~/.cache/fileproxy/.
             no_server_timeout: Seconds to wait for the server to acknowledge
                                the request (create _started file) before
                                raising ServerNotRunningError.

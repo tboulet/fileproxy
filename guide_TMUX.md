@@ -74,9 +74,9 @@ If you're unsure whether the server is still alive:
 2. Run `tmux ls` to see if the session exists
 3. Attach to it (`tmux attach -t fileproxy`) and check the terminal output
 
-Server logs are also written to `{base_dir}/logs/` (by default `/tmp/fileproxy-{user}/logs/`), so you can check those from any node:
+Server logs are also written to `{base_dir}/logs/` (by default `~/.cache/fileproxy/logs/`), so you can check those from any node:
 
 ```bash
-ls /tmp/fileproxy-$(whoami)/logs/
-cat /tmp/fileproxy-$(whoami)/logs/server_*.log
+ls ~/.cache/fileproxy/logs/
+cat ~/.cache/fileproxy/logs/server_*.log
 ```
