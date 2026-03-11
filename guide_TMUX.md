@@ -2,6 +2,12 @@
 
 TMUX lets you run the fileproxy server in a persistent terminal session that survives SSH disconnections. This is essential on HPC clusters where you SSH into a login node, start the server, and then disconnect.
 
+## Installation
+
+```bash
+sudo apt install tmux  # Debian/Ubuntu
+```
+
 ## Basic Usage
 
 ### Create a new session and start the server
@@ -10,7 +16,7 @@ TMUX lets you run the fileproxy server in a persistent terminal session that sur
 tmux new -s fileproxy
 ```
 
-This opens a new terminal inside TMUX (named "fileproxy" for example). Start the server there:
+This create and log into a new TMUX session (named "fileproxy" for example). Start the server there:
 
 ```bash
 python server_script.py
@@ -20,7 +26,7 @@ python server_script.py
 
 Press: **Ctrl+B**, then release both keys, then press **D**.
 
-The server keeps running in the background. You can safely close your SSH connection.
+The session and thus the server keeps running in the background, even if you SSH out.
 
 ### Re-attach to the session (enter the TMUX session again)
 

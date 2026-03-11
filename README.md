@@ -22,7 +22,7 @@ pip install -e .
 
 ### 1. Define and start the server (login node)
 
-Create a server script:
+Create a server script (example here with `litellm.completion` as the function to proxy):
 
 ```python
 # server_script.py
@@ -88,12 +88,25 @@ http_get = fileproxy.proxy("http_get")
 
 ### Data directory
 
-By default, fileproxy stores request/response files in `/tmp/fileproxy-{username}/`. Override with:
+By default, fileproxy stores request/response files in `~/.cache/fileproxy/`. Override with:
 
 1. **Constructor argument**: `fileproxy.proxy("func", base_dir="/path/to/dir")`
 2. **Environment variable**: `export FILEPROXY_DIR=/path/to/dir`
 
-The server and client must use the same base directory (they share a filesystem).
+The server and client must use the same base directory on a shared filesystem.
+
+### Workers (parallel execution)
+
+By default, the server processes requests sequentially. To handle multiple requests concurrently (useful when registering multiple functions or serving multiple clients):
+
+```python
+# Process up to 4 requests in parallel
+fileproxy.run_server(functions, workers=4)
+```
+
+With `workers=1` (default), requests are executed one at a time. With `workers=2` or more, requests are dispatched to a thread pool. This is particularly useful when mixing slow functions (e.g., LLM calls) with fast ones (e.g., HTTP requests) — a slow call won't block unrelated requests.
+
+> **Note**: Registered functions must be **thread-safe** when using `workers > 1`. Most common use cases (HTTP requests, API calls) are thread-safe.
 
 ### Timeouts
 
@@ -135,15 +148,16 @@ proxy("func")(args, kwargs)        Server polls input dir
 ### Directory structure
 
 ```
-/tmp/fileproxy-{user}/
+~/.cache/fileproxy/
 ├── func_name_1/
 │   ├── input/       # Request files (.pkl)
 │   └── output/      # Response files (.pkl) + _started sentinels
 ├── func_name_2/
 │   ├── input/
 │   └── output/
-└── logs/
-    └── server_20260310_143000.log
+├── logs/
+│   └── server_20260310_143000.log
+└── server_heartbeat.json
 ```
 
 ## Error Handling
@@ -172,17 +186,31 @@ except ValueError:
 
 - `FileProxyError`: Base class for all fileproxy infrastructure errors.
 - `ServerNotRunningError(FileProxyError)`: Server did not acknowledge the request within the timeout.
-- Server-side function exceptions are re-raised with their **original type** (not wrapped in FileProxyError).
+- Server-side function exceptions are re-raised with their **original type** (not wrapped in `FileProxyError`).
+
+### Exception propagation details
+
+When the proxied function raises an exception on the server, the proxy re-raises it on the client **with the original exception type** in most cases. For example, a server-side `ValueError("bad input")` becomes a client-side `ValueError("bad input")`.
+
+However, some exception classes have non-standard `__init__` signatures that prevent Python's `pickle` from reconstructing them (e.g., `litellm.RateLimitError` requires `llm_provider` and `model` arguments). In these cases, the original exception cannot be faithfully reconstructed, so the proxy raises a **`RuntimeError`** instead, with a message of the form:
+
+```
+RuntimeError: Server-side RateLimitError: rate limited
+```
+
+In summary:
+- **Standard exceptions** (e.g., `ValueError`, `TypeError`, `KeyError`, most custom exceptions with a simple `__init__(self, message)` signature): re-raised with original type and message.
+- **Non-picklable exceptions** (non-standard `__init__` that fails to round-trip through pickle): raised as `RuntimeError("Server-side {OriginalType}: {original_message}")`.
 
 ## Logs
 
-Server logs are written to `{base_dir}/logs/server_YYYYMMDDHHMMSS.log` and also printed to the terminal. Each log file corresponds to one server session.
+Server logs are written to `{base_dir}/logs/server_YYYYMMDDHHMMSS.log` and also printed to the server terminal. Each log file corresponds to one server session.
 
 ## Important Notes
 
 ### Multiple servers
 
-Do **not** run multiple fileproxy servers with the same `base_dir`. On startup, the server checks for an existing heartbeat and raises `FileProxyError` if another server appears to be running. To override:
+Do **not** run multiple fileproxy servers with the same `base_dir`. On startup, the server checks for an existing heartbeat and raises `FileProxyError` if another server appears to be running. To override and kill the old server, use `force=True`:
 
 ```python
 # force=True signals the old server to stop, waits for it to shut down,
@@ -193,8 +221,8 @@ fileproxy.run_server(functions, force=True)
 If you need truly independent servers running simultaneously, use different `base_dir` values:
 
 ```bash
-FILEPROXY_DIR=/tmp/fileproxy-project-a python server_a.py
-FILEPROXY_DIR=/tmp/fileproxy-project-b python server_b.py
+FILEPROXY_DIR=~/.cache/fileproxy-project-a python server_a.py
+FILEPROXY_DIR=~/.cache/fileproxy-project-b python server_b.py
 ```
 
 ### Restarting the server
@@ -220,6 +248,7 @@ print(info["requests_processed"])  # Total requests handled
 - **Atomic writes**: Responses are written to a `.tmp` file then renamed, preventing clients from reading partial data.
 - **Started sentinel**: When the server begins processing a request, it creates a `_started` marker file. The client uses this to distinguish "server is processing (wait)" from "server is not running (fail fast)."
 - **Exception propagation**: If the function raises an exception on the server, the exception object is pickled and re-raised on the client side with its original type.
+- **Unpicklable response handling**: If the server cannot pickle the response (e.g., it contains open file handles), the client receives a `FileProxyError` instead of hanging.
 - **Cleanup**: Request, response, and sentinel files are removed after processing.
 - **Startup cleanup**: The server clears stale files from previous runs on startup.
 
@@ -227,7 +256,9 @@ print(info["requests_processed"])  # Total requests handled
 
 - Arguments and return values must be **picklable** (most Python objects are — strings, dicts, lists, numbers, dataclasses, etc. Lambdas, open file handles, and generators are not).
 - Latency overhead of ~100-200ms per call due to filesystem polling.
-- Server and client must share a filesystem.
+- Server and client must share a filesystem (e.g., NFS home directory on HPC clusters). Local-only filesystems like `/tmp` won't work across nodes.
+- If the server crashes (e.g., killed by OOM) while processing a request, the client will wait indefinitely for that request. Restart the server to recover.
+- If the server and client use different Python environments, server-side exceptions from libraries not installed on the client will be raised as `RuntimeError` instead of their original type.
 
 ## License
 

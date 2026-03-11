@@ -21,6 +21,7 @@ import pickle
 import queue
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
@@ -78,23 +79,32 @@ class FileProxyServer:
         base_dir: Optional[str] = None,
         poll_interval: float = 0.2,
         force: bool = False,
+        workers: int = 1,
     ):
         """Initialize the server.
 
         Args:
             functions: Mapping of function name -> callable.
             base_dir: Override for the data directory. Defaults to
-                      FILEPROXY_DIR env var or /tmp/fileproxy-{user}/.
+                      FILEPROXY_DIR env var or ~/.cache/fileproxy/.
             poll_interval: Seconds between polling cycles.
             force: If True, start even if another server appears to be running
                    on the same base_dir. The existing server's heartbeat is
                    overwritten.
+            workers: Number of worker threads for executing functions.
+                     1 = sequential execution (default).
+                     2+ = parallel execution via thread pool.
 
         Raises:
             FileProxyError: If another server is detected and force=False.
+            ValueError: If workers < 1.
         """
+        if workers < 1:
+            raise ValueError(f"workers must be >= 1, got {workers}")
+
         self.functions = functions
         self.poll_interval = poll_interval
+        self.workers = workers
         self.base_dir = get_base_dir(base_dir)
         self._pid = os.getpid()
         self._heartbeat_file = get_heartbeat_file(self.base_dir)
@@ -143,9 +153,11 @@ class FileProxyServer:
             logger.addHandler(stream_handler)
 
         func_names = ", ".join(self.functions.keys())
+        mode = "parallel" if self.workers > 1 else "sequential"
         logger.info(
             f"FileProxyServer initialized. "
             f"Functions: [{func_names}]. "
+            f"Workers: {self.workers} ({mode}). "
             f"Base dir: {self.base_dir}. "
             f"PID: {self._pid}"
         )
@@ -326,11 +338,82 @@ class FileProxyServer:
 
             self._stop_event.wait(timeout=self.poll_interval)
 
+    def _execute_request(self, func_name: str, req_file: Path, started_file: Path) -> None:
+        """Execute a single request: load, call function, write response.
+
+        This method is called either from the main thread (sequential mode)
+        or from a thread pool worker (parallel mode).
+        """
+        func = self.functions[func_name]
+        output_dir = get_func_output_dir(self.base_dir, func_name)
+
+        self._currently_processing = f"{func_name}/{req_file.name}"
+        logger.info(f"[{func_name}] Executing {req_file.name}")
+
+        try:
+            # Load request
+            with open(req_file, "rb") as f:
+                args, kwargs = pickle.load(f)
+
+            # Execute function
+            try:
+                response = func(*args, **kwargs)
+            except Exception as e:
+                logger.error(f"[{func_name}] Function error: {e}")
+                # Wrap exception with fallback info for safe pickling
+                try:
+                    exc_bytes = pickle.dumps(e)
+                except Exception:
+                    exc_bytes = None
+                response = _ExceptionWrapper(
+                    exception_bytes=exc_bytes,
+                    type_name=type(e).__name__,
+                    message=str(e),
+                )
+
+            # Atomic write: .tmp -> rename
+            resp_file = output_dir / req_file.name
+            tmp_file = resp_file.with_suffix(".tmp")
+            try:
+                with open(tmp_file, "wb") as f:
+                    pickle.dump(response, f)
+            except Exception as pickle_err:
+                logger.error(
+                    f"[{func_name}] Cannot pickle response: {pickle_err}"
+                )
+                # Write a FileProxyError so the client doesn't hang
+                error = FileProxyError(
+                    f"Server could not serialize the response: {pickle_err}"
+                )
+                response = _ExceptionWrapper(
+                    exception_bytes=pickle.dumps(error),
+                    type_name="FileProxyError",
+                    message=str(error),
+                )
+                with open(tmp_file, "wb") as f:
+                    pickle.dump(response, f)
+            tmp_file.rename(resp_file)
+
+            # Cleanup
+            req_file.unlink(missing_ok=True)
+            started_file.unlink(missing_ok=True)
+
+            self._requests_processed += 1
+            self._currently_processing = None
+            logger.info(f"[{func_name}] Done {req_file.name}")
+
+        except Exception as e:
+            self._currently_processing = None
+            logger.error(
+                f"[{func_name}] Server error processing {req_file.name}: {e}"
+            )
+
     def run(self):
         """Start the server. Blocks forever (until KeyboardInterrupt).
 
         Launches a scanner thread for request acknowledgement, then
-        processes the work queue in the main thread.
+        processes the work queue — either sequentially (workers=1) or
+        via a thread pool (workers>1).
         """
         self._started_at = datetime.now().isoformat()
         logger.info("Server running. Press Ctrl+C to stop.")
@@ -340,59 +423,23 @@ class FileProxyServer:
         scanner.start()
 
         try:
-            while True:
-                try:
-                    func_name, req_file, started_file = self._work_queue.get(timeout=0.5)
-                except queue.Empty:
-                    continue
-
-                func = self.functions[func_name]
-                output_dir = get_func_output_dir(self.base_dir, func_name)
-
-                self._currently_processing = f"{func_name}/{req_file.name}"
-                logger.info(f"[{func_name}] Executing {req_file.name}")
-
-                try:
-                    # Load request
-                    with open(req_file, "rb") as f:
-                        args, kwargs = pickle.load(f)
-
-                    # Execute function
+            if self.workers == 1:
+                # Sequential mode: execute in main thread
+                while True:
                     try:
-                        response = func(*args, **kwargs)
-                    except Exception as e:
-                        logger.error(f"[{func_name}] Function error: {e}")
-                        # Wrap exception with fallback info for safe pickling
+                        func_name, req_file, started_file = self._work_queue.get(timeout=0.5)
+                    except queue.Empty:
+                        continue
+                    self._execute_request(func_name, req_file, started_file)
+            else:
+                # Parallel mode: submit to thread pool
+                with ThreadPoolExecutor(max_workers=self.workers) as pool:
+                    while True:
                         try:
-                            exc_bytes = pickle.dumps(e)
-                        except Exception:
-                            exc_bytes = None
-                        response = _ExceptionWrapper(
-                            exception_bytes=exc_bytes,
-                            type_name=type(e).__name__,
-                            message=str(e),
-                        )
-
-                    # Atomic write: .tmp -> rename
-                    resp_file = output_dir / req_file.name
-                    tmp_file = resp_file.with_suffix(".tmp")
-                    with open(tmp_file, "wb") as f:
-                        pickle.dump(response, f)
-                    tmp_file.rename(resp_file)
-
-                    # Cleanup
-                    req_file.unlink(missing_ok=True)
-                    started_file.unlink(missing_ok=True)
-
-                    self._requests_processed += 1
-                    self._currently_processing = None
-                    logger.info(f"[{func_name}] Done {req_file.name}")
-
-                except Exception as e:
-                    self._currently_processing = None
-                    logger.error(
-                        f"[{func_name}] Server error processing {req_file.name}: {e}"
-                    )
+                            func_name, req_file, started_file = self._work_queue.get(timeout=0.5)
+                        except queue.Empty:
+                            continue
+                        pool.submit(self._execute_request, func_name, req_file, started_file)
 
         except KeyboardInterrupt:
             logger.info("Server stopped by user.")
@@ -407,6 +454,7 @@ def run_server(
     base_dir: Optional[str] = None,
     poll_interval: float = 0.2,
     force: bool = False,
+    workers: int = 1,
 ):
     """Convenience function to create and run a FileProxyServer.
 
@@ -415,6 +463,7 @@ def run_server(
         base_dir: Override for the data directory.
         poll_interval: Seconds between polling cycles.
         force: If True, start even if another server is detected (shut down the existing one).
+        workers: Number of worker threads (1 = sequential, 2+ = parallel).
 
     Raises:
         FileProxyError: If another server is detected and force=False.
@@ -424,5 +473,6 @@ def run_server(
         base_dir=base_dir,
         poll_interval=poll_interval,
         force=force,
+        workers=workers,
     )
     server.run()

@@ -133,8 +133,9 @@ class FileProxyFunction:
             if response.exception_bytes is not None:
                 try:
                     exc = pickle.loads(response.exception_bytes)
-                except (TypeError, AttributeError):
-                    # __init__ signature mismatch — fall through to fallback
+                except Exception:
+                    # __init__ signature mismatch, missing module, or other
+                    # reconstruction failure — fall through to fallback
                     pass
             if exc is not None:
                 raise exc

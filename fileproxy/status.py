@@ -19,7 +19,7 @@ def status(*, base_dir: Optional[str] = None) -> Dict[str, Any]:
 
     Args:
         base_dir: Override for the data directory. Defaults to
-                  FILEPROXY_DIR env var or /tmp/fileproxy-{user}/.
+                  FILEPROXY_DIR env var or ~/.cache/fileproxy/.
 
     Returns:
         Dictionary with keys:

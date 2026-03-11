@@ -6,10 +6,9 @@ Determines the base directory for request/response files.
 Resolution order:
     1. Explicit `base_dir` argument (if passed to server/client)
     2. FILEPROXY_DIR environment variable
-    3. /tmp/fileproxy-{username}/
+    3. ~/.cache/fileproxy/
 """
 
-import getpass
 import os
 from pathlib import Path
 
@@ -30,8 +29,7 @@ def get_base_dir(base_dir: str = None) -> Path:
     if env_dir:
         return Path(env_dir).resolve()
 
-    username = getpass.getuser()
-    return Path(f"/tmp/fileproxy-{username}")
+    return Path.home() / ".cache" / "fileproxy"
 
 
 def get_func_input_dir(base_dir: Path, func_name: str) -> Path:
