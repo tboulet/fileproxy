@@ -425,7 +425,7 @@ class FileProxyServer:
         try:
             if self.workers == 1:
                 # Sequential mode: execute in main thread
-                while True:
+                while not self._stop_event.is_set():
                     try:
                         func_name, req_file, started_file = self._work_queue.get(timeout=0.5)
                     except queue.Empty:
@@ -434,13 +434,14 @@ class FileProxyServer:
             else:
                 # Parallel mode: submit to thread pool
                 with ThreadPoolExecutor(max_workers=self.workers) as pool:
-                    while True:
+                    while not self._stop_event.is_set():
                         try:
                             func_name, req_file, started_file = self._work_queue.get(timeout=0.5)
                         except queue.Empty:
                             continue
                         pool.submit(self._execute_request, func_name, req_file, started_file)
 
+            logger.info("Server shut down.")
         except KeyboardInterrupt:
             logger.info("Server stopped by user.")
         finally:

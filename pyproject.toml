@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fileproxy"
-version = "0.1.0"
+version = "0.1.1"
 description = "File-based RPC for running Python functions across network-isolated nodes."
 readme = "README.md"
 license = {text = "MIT"}
